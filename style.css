@@ -1392,6 +1392,8 @@ textarea.input-control {
 /* Tabs */
 .admin-tabs {
   display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
   background: rgba(0, 0, 0, 0.03);
   padding: 4px;
   border-radius: var(--border-radius-md);
@@ -1400,9 +1402,10 @@ textarea.input-control {
 
 .admin-tab {
   flex: 1;
+  min-width: 110px;
   border: none;
   background: transparent;
-  padding: 10px;
+  padding: 10px 8px;
   font-size: 0.8rem;
   font-weight: 700;
   color: var(--text-secondary);
@@ -1410,6 +1413,7 @@ textarea.input-control {
   border-radius: var(--border-radius-sm);
   transition: var(--transition-fast);
   text-align: center;
+  white-space: nowrap;
 }
 
 .admin-tab.active {

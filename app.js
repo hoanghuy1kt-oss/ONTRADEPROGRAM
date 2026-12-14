@@ -80,6 +80,8 @@ document.addEventListener('DOMContentLoaded', () => {
   let samplePrograms = [];
   let allProducts = [];
   let allTargets = [];
+  let zaloSettings = { enabled: true, groups: [] };
+  let zaloSettingsLoaded = false;
 
   function initPrograms() {
     if (useFirebase) {
@@ -272,6 +274,33 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       if (typeof renderTargetCrudList === 'function') renderTargetCrudList();
       if (typeof renderDashboard === 'function') renderDashboard();
+    }
+  }
+
+  function initZaloSettings() {
+    if (useFirebase) {
+      db.collection('zalo_settings').doc('config').onSnapshot((doc) => {
+        if (doc.exists) {
+          const data = doc.data() || {};
+          zaloSettings = {
+            enabled: data.enabled !== false,
+            groups: Array.isArray(data.groups) ? data.groups : []
+          };
+        } else {
+          zaloSettings = { enabled: true, groups: [] };
+        }
+        zaloSettingsLoaded = true;
+        if (typeof renderZaloSettingsUI === 'function') renderZaloSettingsUI();
+      }, (error) => {
+        console.error('Firestore zalo_settings sync error:', error);
+      });
+    } else {
+      const stored = localStorage.getItem('diageo_zalo_settings');
+      if (stored) {
+        try { zaloSettings = JSON.parse(stored); } catch (e) {}
+      }
+      zaloSettingsLoaded = true;
+      if (typeof renderZaloSettingsUI === 'function') renderZaloSettingsUI();
     }
   }
   
@@ -3958,6 +3987,39 @@ document.addEventListener('DOMContentLoaded', () => {
         const sumPsActualMonth = document.getElementById('sumPsActualMonth');
         const sumPsTargetMonth = document.getElementById('sumPsTargetMonth');
         const sumPsACH = document.getElementById('sumPsACH');
+        const sumPsSubmitCount = document.getElementById('sumPsSubmitCount');
+
+        const todayIds = new Set();
+        reports.forEach(r => {
+          if (
+            (!r.activityType || r.activityType === 'PS') &&
+            r.psName &&
+            psNameVal &&
+            r.psName.trim().toLowerCase() === psNameVal.trim().toLowerCase() &&
+            r.reportDate === reportDateStr
+          ) {
+            todayIds.add(r.id);
+          }
+        });
+        todayIds.add(reportId);
+        const todaySubmitCount = todayIds.size;
+
+        if (sumPsSubmitCount) {
+          if (todaySubmitCount > 1) {
+            sumPsSubmitCount.textContent = `Lần gửi hôm nay: ${todaySubmitCount}/1 (⚠️ Đã gửi trùng!)`;
+            sumPsSubmitCount.style.background = 'rgba(239, 68, 68, 0.12)';
+            sumPsSubmitCount.style.color = '#dc2626';
+          } else {
+            sumPsSubmitCount.textContent = `Lần gửi hôm nay: ${todaySubmitCount}/1`;
+            sumPsSubmitCount.style.background = 'rgba(16, 185, 129, 0.12)';
+            sumPsSubmitCount.style.color = '#059669';
+          }
+        }
+
+        let revenueToday = 0;
+        let totalActual = 0;
+        let targetAmountForNotify = 0;
+        let achForNotify = 0;
 
         if (sumPsRevenueToday && sumPsActualMonth && sumPsTargetMonth && sumPsACH) {
           const monthStr = `${yyyy}-${mm}`;
@@ -3966,7 +4028,6 @@ document.addEventListener('DOMContentLoaded', () => {
             t.month && t.month.trim() === monthStr
           );
           
-          let revenueToday = 0;
           if (newPsReport.companyProductSales) {
             Object.keys(newPsReport.companyProductSales).forEach(sku => {
               const prod = allProducts.find(p => p.sku && sku && p.sku.trim().toLowerCase() === sku.trim().toLowerCase());
@@ -3978,7 +4039,6 @@ document.addEventListener('DOMContentLoaded', () => {
           
           sumPsRevenueToday.textContent = new Intl.NumberFormat('vi-VN').format(revenueToday) + ' ₫';
 
-          let totalActual = 0;
           let reportIds = new Set();
           reports.forEach(r => {
             if (r.psName && psNameVal && r.psName.trim().toLowerCase() === psNameVal.trim().toLowerCase() && r.reportDate && r.reportDate.startsWith(monthStr)) {
@@ -4001,6 +4061,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
           if (currentTarget && currentTarget.amount > 0) {
             const ach = (totalActual / currentTarget.amount) * 100;
+            targetAmountForNotify = currentTarget.amount;
+            achForNotify = ach;
             
             sumPsActualMonth.textContent = `${new Intl.NumberFormat('vi-VN').format(totalActual)} ₫`;
             sumPsTargetMonth.textContent = `${new Intl.NumberFormat('vi-VN').format(currentTarget.amount)} ₫`;
@@ -4024,9 +4086,34 @@ document.addEventListener('DOMContentLoaded', () => {
         
         btnPsSubmit.disabled = false;
         btnPsSubmit.querySelector('.btn-text').textContent = 'Gửi báo cáo số bán';
-        showToast('Gửi thành công', 'Báo cáo số bán PS đã được lưu lại.', 'success');
+        if (todaySubmitCount > 1) {
+          showToast('Cảnh báo gửi trùng', `Báo cáo đã được lưu (Lần ${todaySubmitCount}/1 hôm nay). Lưu ý: mỗi ngày chỉ nên gửi 1 lần!`, 'warning', 6000);
+        } else {
+          showToast('Gửi thành công', 'Báo cáo số bán PS đã được lưu lại (Lần 1/1).', 'success');
+        }
         
         triggerConfetti();
+
+        if (!zaloSettingsLoaded || (zaloSettings.enabled !== false && Array.isArray(zaloSettings.groups) && zaloSettings.groups.length > 0)) {
+          const timeDisplay = `${String(today.getHours()).padStart(2, '0')}:${String(today.getMinutes()).padStart(2, '0')}`;
+          fetch('/api/zalo?action=notify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              report: newPsReport,
+              summary: {
+                dateDisplay: `${dd}/${mm}/${yyyy}`,
+                timeDisplay,
+                monthDisplay: `${mm}/${yyyy}`,
+                todaySubmitCount,
+                revenueToday,
+                totalActual,
+                targetAmount: targetAmountForNotify,
+                ach: achForNotify
+              }
+            })
+          }).catch(err => console.warn('Zalo notification skipped/failed:', err));
+        }
       };
 
       if (useFirebase) {
@@ -4487,6 +4574,318 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // ----------------------------------------------------
+  // Z. Zalo Bot Settings Logic
+  // ----------------------------------------------------
+  const zaloBotStatusBadge = document.getElementById('zaloBotStatusBadge');
+  const zaloMissingTokenAlert = document.getElementById('zaloMissingTokenAlert');
+  const zaloNotifyEnabled = document.getElementById('zaloNotifyEnabled');
+  const zaloWebhookStateText = document.getElementById('zaloWebhookStateText');
+  const zaloDiscoveredList = document.getElementById('zaloDiscoveredList');
+  const zaloGroupsList = document.getElementById('zaloGroupsList');
+  const zaloGroupLabelInput = document.getElementById('zaloGroupLabelInput');
+  const zaloGroupIdInput = document.getElementById('zaloGroupIdInput');
+  const btnZaloRefreshStatus = document.getElementById('btnZaloRefreshStatus');
+  const btnZaloSetupWebhook = document.getElementById('btnZaloSetupWebhook');
+  const btnZaloDiscoverGroups = document.getElementById('btnZaloDiscoverGroups');
+  const btnZaloCopyInvite = document.getElementById('btnZaloCopyInvite');
+  const btnAddZaloGroup = document.getElementById('btnAddZaloGroup');
+
+  function saveZaloSettings(nextSettings) {
+    zaloSettings = {
+      enabled: nextSettings.enabled !== false,
+      groups: Array.isArray(nextSettings.groups) ? nextSettings.groups : []
+    };
+    renderZaloSettingsUI();
+    if (useFirebase) {
+      return db.collection('zalo_settings').doc('config').set({
+        enabled: zaloSettings.enabled,
+        groups: zaloSettings.groups,
+        updatedAt: new Date().toISOString()
+      }).catch(err => {
+        console.error('Failed to save zalo_settings:', err);
+        showToast('Lỗi', 'Không thể lưu cấu hình Zalo lên Firebase.', 'error');
+      });
+    } else {
+      localStorage.setItem('diageo_zalo_settings', JSON.stringify(zaloSettings));
+      return Promise.resolve();
+    }
+  }
+
+  function renderZaloSettingsUI() {
+    if (zaloNotifyEnabled) {
+      zaloNotifyEnabled.checked = zaloSettings.enabled !== false;
+    }
+    if (!zaloGroupsList) return;
+    zaloGroupsList.innerHTML = '';
+
+    const groups = Array.isArray(zaloSettings.groups) ? zaloSettings.groups : [];
+    if (groups.length === 0) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'padding: 18px; text-align: center; color: var(--text-secondary); font-size: 0.85rem;';
+      empty.textContent = 'Chưa có nhóm Zalo nào được kết nối.';
+      zaloGroupsList.appendChild(empty);
+      return;
+    }
+
+    groups.forEach((g) => {
+      const row = document.createElement('div');
+      row.style.cssText = 'display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--border-glass); flex-wrap: wrap;';
+
+      const left = document.createElement('div');
+      const titleDiv = document.createElement('div');
+      titleDiv.style.cssText = 'font-weight: 700; font-size: 0.88rem; color: var(--text-primary); display: flex; align-items: center; gap: 8px;';
+      titleDiv.textContent = g.label || 'Nhóm Zalo';
+
+      const badge = document.createElement('span');
+      badge.style.cssText = 'font-size: 0.7rem; background: rgba(37, 99, 235, 0.1); color: #2563eb; padding: 2px 7px; border-radius: 999px; font-weight: 600;';
+      badge.textContent = g.chatType || 'GROUP';
+      titleDiv.appendChild(badge);
+
+      const idDiv = document.createElement('div');
+      idDiv.style.cssText = 'font-size: 0.76rem; color: var(--text-secondary); font-family: monospace; margin-top: 3px;';
+      idDiv.textContent = `Chat ID: ${g.chatId}`;
+
+      left.appendChild(titleDiv);
+      left.appendChild(idDiv);
+
+      const actions = document.createElement('div');
+      actions.style.cssText = 'display: flex; gap: 8px; align-items: center;';
+
+      const btnTest = document.createElement('button');
+      btnTest.type = 'button';
+      btnTest.className = 'btn btn-secondary';
+      btnTest.style.cssText = 'padding: 5px 10px; font-size: 0.76rem;';
+      btnTest.innerHTML = '<i class="fa-regular fa-paper-plane"></i> Gửi thử';
+      btnTest.addEventListener('click', async () => {
+        btnTest.disabled = true;
+        try {
+          const res = await fetch('/api/zalo?action=test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chatId: g.chatId })
+          });
+          const data = await res.json();
+          if (data.ok) {
+            showToast('Thành công', `Đã gửi tin nhắn kiểm tra tới "${g.label || g.chatId}".`, 'success');
+          } else {
+            showToast('Gửi thử thất bại', data.error || 'Kiểm tra lại Token hoặc Chat ID.', 'error');
+          }
+        } catch (err) {
+          showToast('Lỗi kết nối', 'Chỉ gửi thử được khi đang chạy trên Vercel (hoặc server hỗ trợ /api/zalo).', 'error');
+        } finally {
+          btnTest.disabled = false;
+        }
+      });
+
+      const btnDel = document.createElement('button');
+      btnDel.type = 'button';
+      btnDel.className = 'btn-crud-action';
+      btnDel.title = 'Xóa nhóm';
+      btnDel.innerHTML = '<i class="fa-solid fa-trash" style="color: #ef4444;"></i>';
+      btnDel.addEventListener('click', () => {
+        if (!confirm(`Xóa nhóm "${g.label || g.chatId}" khỏi danh sách nhận thông báo?`)) return;
+        const nextGroups = zaloSettings.groups.filter(item => item.chatId !== g.chatId);
+        saveZaloSettings({ ...zaloSettings, groups: nextGroups }).then(() => {
+          showToast('Đã xóa', 'Đã xóa nhóm khỏi danh sách nhận thông báo.', 'success');
+        });
+      });
+
+      actions.appendChild(btnTest);
+      actions.appendChild(btnDel);
+
+      row.appendChild(left);
+      row.appendChild(actions);
+      zaloGroupsList.appendChild(row);
+    });
+  }
+
+  async function loadZaloBotStatus() {
+    if (!zaloBotStatusBadge) return;
+    zaloBotStatusBadge.textContent = 'Đang kiểm tra trạng thái kết nối...';
+    zaloBotStatusBadge.style.color = 'var(--text-secondary)';
+    if (zaloMissingTokenAlert) zaloMissingTokenAlert.style.display = 'none';
+
+    try {
+      const res = await fetch('/api/zalo?action=status');
+      const data = await res.json();
+      if (data.missingToken) {
+        zaloBotStatusBadge.textContent = '⚠️ Chưa cấu hình ZALO_BOT_TOKEN trên Vercel';
+        zaloBotStatusBadge.style.color = '#b45309';
+        if (zaloMissingTokenAlert) zaloMissingTokenAlert.style.display = 'block';
+        if (zaloWebhookStateText) zaloWebhookStateText.textContent = 'Webhook: chưa sẵn sàng';
+        return;
+      }
+
+      if (data.ok && data.bot) {
+        zaloBotStatusBadge.textContent = `🟢 Đã kết nối: ${data.bot.display_name || 'Zalo Bot'} (@${data.bot.account_name || ''})`;
+        zaloBotStatusBadge.style.color = '#059669';
+      } else {
+        zaloBotStatusBadge.textContent = `🔴 Lỗi kết nối Bot: ${data.botError || data.error || 'Không xác định'}`;
+        zaloBotStatusBadge.style.color = '#dc2626';
+      }
+
+      if (zaloWebhookStateText) {
+        const whUrl = data.webhook && data.webhook.url ? data.webhook.url : '';
+        zaloWebhookStateText.textContent = whUrl ? `Webhook đang bật: ${whUrl}` : 'Webhook: chưa bật';
+        zaloWebhookStateText.style.color = whUrl ? '#059669' : 'var(--text-secondary)';
+      }
+    } catch (err) {
+      zaloBotStatusBadge.textContent = '⚠️ Không gọi được /api/zalo (hãy kiểm tra trên bản deploy Vercel)';
+      zaloBotStatusBadge.style.color = '#b45309';
+    }
+  }
+
+  if (zaloNotifyEnabled) {
+    zaloNotifyEnabled.addEventListener('change', () => {
+      saveZaloSettings({ ...zaloSettings, enabled: zaloNotifyEnabled.checked }).then(() => {
+        showToast('Đã lưu', zaloNotifyEnabled.checked ? 'Đã bật thông báo Zalo khi PS submit.' : 'Đã tạm tắt thông báo Zalo.', 'success');
+      });
+    });
+  }
+
+  if (btnZaloRefreshStatus) {
+    btnZaloRefreshStatus.addEventListener('click', loadZaloBotStatus);
+  }
+
+  if (btnZaloCopyInvite) {
+    btnZaloCopyInvite.addEventListener('click', () => {
+      const inviteUrl = 'https://bot.zaloplatforms.com/groups/invite/bot.LRFWEkQn';
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(inviteUrl).then(() => {
+          showToast('Đã copy', 'Đã sao chép link mời Bot vào nhóm Zalo.', 'success');
+        }).catch(() => {
+          prompt('Copy link mời Bot vào nhóm Zalo:', inviteUrl);
+        });
+      } else {
+        prompt('Copy link mời Bot vào nhóm Zalo:', inviteUrl);
+      }
+    });
+  }
+
+  if (btnZaloSetupWebhook) {
+    btnZaloSetupWebhook.addEventListener('click', async () => {
+      btnZaloSetupWebhook.disabled = true;
+      try {
+        const webhookUrl = `${window.location.origin}/api/zalo`;
+        const res = await fetch('/api/zalo?action=setup-webhook', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ webhookUrl })
+        });
+        const data = await res.json();
+        if (data.ok) {
+          showToast('Đã bật Webhook', 'Giờ hãy vào nhóm Zalo gõ "@Bot PS submitted kết nối" để tự lưu nhóm!', 'success', 6000);
+          loadZaloBotStatus();
+        } else {
+          showToast('Không bật được Webhook', data.error || (data.result && data.result.description) || 'Vui lòng kiểm tra ZALO_BOT_TOKEN trên Vercel.', 'error');
+        }
+      } catch (err) {
+        showToast('Lỗi kết nối', 'Không gọi được /api/zalo.', 'error');
+      } finally {
+        btnZaloSetupWebhook.disabled = false;
+      }
+    });
+  }
+
+  if (btnZaloDiscoverGroups) {
+    btnZaloDiscoverGroups.addEventListener('click', async () => {
+      btnZaloDiscoverGroups.disabled = true;
+      if (zaloDiscoveredList) {
+        zaloDiscoveredList.style.display = 'none';
+        zaloDiscoveredList.innerHTML = '';
+      }
+      try {
+        const res = await fetch('/api/zalo?action=discover', { method: 'POST' });
+        const data = await res.json();
+        if (!data.ok) {
+          showToast('Thông báo', data.error || 'Không quét được nhóm.', 'warning', 5000);
+          return;
+        }
+        const chats = Array.isArray(data.chats) ? data.chats : [];
+        if (chats.length === 0) {
+          showToast('Chưa thấy tin nhắn mới', 'Hãy tag @Bot PS submitted trong nhóm Zalo trước rồi bấm quét lại.', 'info', 5000);
+          return;
+        }
+
+        if (zaloDiscoveredList) {
+          zaloDiscoveredList.style.display = 'block';
+          const heading = document.createElement('div');
+          heading.style.cssText = 'font-size: 0.8rem; font-weight: 700; color: #1d4ed8; margin-bottom: 8px;';
+          heading.textContent = `Tìm thấy ${chats.length} cuộc trò chuyện gần nhất:`;
+          zaloDiscoveredList.appendChild(heading);
+
+          chats.forEach(chat => {
+            const item = document.createElement('div');
+            item.style.cssText = 'display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--border-glass); font-size: 0.8rem;';
+            const info = document.createElement('span');
+            info.textContent = `${chat.chatType || 'GROUP'} • ${chat.senderName || 'Không rõ'} (${chat.chatId})`;
+            const addBtn = document.createElement('button');
+            addBtn.type = 'button';
+            addBtn.className = 'btn btn-primary';
+            addBtn.style.cssText = 'padding: 4px 10px; font-size: 0.75rem;';
+            addBtn.textContent = '+ Chọn nhóm này';
+            addBtn.addEventListener('click', () => {
+              const exists = zaloSettings.groups.some(g => g.chatId === chat.chatId);
+              if (exists) {
+                showToast('Đã tồn tại', 'Nhóm này đã có trong danh sách.', 'info');
+                return;
+              }
+              const nextGroups = [
+                ...zaloSettings.groups,
+                {
+                  chatId: chat.chatId,
+                  label: `Nhóm Zalo (${chat.senderName || chat.chatId.slice(0, 8)})`,
+                  chatType: chat.chatType || 'GROUP',
+                  addedAt: new Date().toISOString()
+                }
+              ];
+              saveZaloSettings({ ...zaloSettings, groups: nextGroups }).then(() => {
+                showToast('Đã thêm nhóm', 'Nhóm Zalo đã được lưu để nhận thông báo.', 'success');
+              });
+            });
+            item.appendChild(info);
+            item.appendChild(addBtn);
+            zaloDiscoveredList.appendChild(item);
+          });
+        }
+      } catch (err) {
+        showToast('Lỗi kết nối', 'Không gọi được /api/zalo.', 'error');
+      } finally {
+        btnZaloDiscoverGroups.disabled = false;
+      }
+    });
+  }
+
+  if (btnAddZaloGroup) {
+    btnAddZaloGroup.addEventListener('click', () => {
+      const chatId = zaloGroupIdInput ? zaloGroupIdInput.value.trim() : '';
+      const label = zaloGroupLabelInput ? zaloGroupLabelInput.value.trim() : '';
+      if (!chatId) {
+        showToast('Thiếu thông tin', 'Vui lòng nhập Group Chat ID.', 'error');
+        return;
+      }
+      if (zaloSettings.groups.some(g => g.chatId === chatId)) {
+        showToast('Đã tồn tại', 'Chat ID này đã có trong danh sách.', 'info');
+        return;
+      }
+      const nextGroups = [
+        ...zaloSettings.groups,
+        {
+          chatId,
+          label: label || `Nhóm Zalo (${chatId.slice(0, 8)})`,
+          chatType: 'GROUP',
+          addedAt: new Date().toISOString()
+        }
+      ];
+      saveZaloSettings({ ...zaloSettings, groups: nextGroups }).then(() => {
+        if (zaloGroupIdInput) zaloGroupIdInput.value = '';
+        if (zaloGroupLabelInput) zaloGroupLabelInput.value = '';
+        showToast('Thành công', 'Đã thêm nhóm Zalo vào danh sách nhận thông báo.', 'success');
+      });
+    });
+  }
+
   const adminTabsX = document.querySelectorAll('.admin-tab');
   adminTabsX.forEach(tab => {
     tab.addEventListener('click', () => {
@@ -4496,6 +4895,9 @@ document.addEventListener('DOMContentLoaded', () => {
         renderTargetCrudList();
       } else if (target === 'dashboard') {
         renderDashboard();
+      } else if (target === 'zalo') {
+        renderZaloSettingsUI();
+        loadZaloBotStatus();
       }
     });
   });
@@ -4979,5 +5381,6 @@ document.addEventListener('DOMContentLoaded', () => {
   initProducts();
   initReports();
   initTargets();
+  initZaloSettings();
   handleRouting();
 });

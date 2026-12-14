@@ -19,7 +19,7 @@
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   
   <!-- Custom Stylesheet -->
-  <link rel="stylesheet" href="style.css?v=20260724_2">
+  <link rel="stylesheet" href="style.css?v=20261215_1">
 
   <!-- PptxGenJS for PowerPoint Exports -->
   <script src="https://cdn.jsdelivr.net/gh/gitbrent/PptxGenJS@3.12.0/dist/pptxgen.bundle.js"></script>
@@ -228,7 +228,8 @@
         <div class="ps-summary-card" id="psSummaryScreenshotCard" style="background: #ffffff; border: 1px solid var(--border-glass); border-radius: var(--border-radius-md); padding: 25px 20px; box-shadow: var(--shadow-premium); margin-bottom: 25px;">
           <div style="text-align: center; border-bottom: 1px dashed var(--border-glass); padding-bottom: 15px; margin-bottom: 15px;">
             <div style="font-size: 0.72rem; font-weight: 800; color: #a855f7; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 4px;">Diageo PS On Trade Report</div>
-            <div id="sumPsDate" style="font-size: 0.82rem; font-weight: 700; color: var(--text-primary); margin-bottom: 5px;">Ngày báo cáo: -</div>
+            <div id="sumPsDate" style="font-size: 0.82rem; font-weight: 700; color: var(--text-primary); margin-bottom: 6px;">Ngày báo cáo: -</div>
+            <div id="sumPsSubmitCount" style="display: inline-block; font-size: 0.78rem; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: rgba(16, 185, 129, 0.12); color: #059669;">Lần gửi hôm nay: 1/1</div>
           </div>
 
           <div style="display: flex; flex-direction: column; gap: 12px;">
@@ -730,6 +731,9 @@
           <button type="button" class="admin-tab" data-tab="dashboard">
             <i class="fa-solid fa-chart-line"></i> Dashboard
           </button>
+          <button type="button" class="admin-tab" data-tab="zalo">
+            <i class="fa-solid fa-comment-dots"></i> Zalo Bot
+          </button>
         </nav>
 
         <!-- Tab 1 Content: Submissions -->
@@ -935,6 +939,70 @@
             </div>
           </div>
         </div>
+
+        <!-- Tab 6 Content: Zalo Bot Settings -->
+        <div class="admin-tab-content" id="tab-zalo">
+          <div style="background: rgba(59, 130, 246, 0.04); border: 1px solid rgba(59, 130, 246, 0.18); border-radius: 10px; padding: 16px; margin-bottom: 18px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;">
+              <div>
+                <h4 style="margin: 0 0 4px 0; font-size: 0.98rem; color: var(--text-primary);"><i class="fa-solid fa-robot" style="color: #2563eb; margin-right: 6px;"></i> Kết Nối Bot Thông Báo Nhóm Zalo</h4>
+                <div id="zaloBotStatusBadge" style="font-size: 0.82rem; color: var(--text-secondary);">Đang kiểm tra trạng thái kết nối...</div>
+              </div>
+              <button type="button" class="btn btn-secondary" id="btnZaloRefreshStatus" style="padding: 7px 14px; font-size: 0.8rem;">
+                <i class="fa-solid fa-rotate"></i> Làm mới trạng thái
+              </button>
+            </div>
+
+            <div id="zaloMissingTokenAlert" style="display: none; background: #fef3c7; border: 1px solid #f59e0b; color: #92400e; padding: 12px 14px; border-radius: 8px; font-size: 0.82rem; line-height: 1.5; margin-bottom: 12px;">
+              <strong>⚠️ Chưa cấu hình Token Bot trên Vercel:</strong><br>
+              Để bảo mật Token (không lộ trên GitHub), vui lòng vào <b>Vercel Dashboard → Project ONTRADEPROGRAM → Settings → Environment Variables</b>, thêm biến tên <code>ZALO_BOT_TOKEN</code> với Token Bot của bạn rồi bấm <b>Redeploy</b>.
+            </div>
+
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; background: #ffffff; border: 1px solid var(--border-glass); padding: 12px 14px; border-radius: 8px; margin-bottom: 12px;">
+              <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 0.85rem; font-weight: 600; color: var(--text-primary); margin: 0;">
+                <input type="checkbox" id="zaloNotifyEnabled" checked style="width: 18px; height: 18px; accent-color: #7c3aed; cursor: pointer;">
+                <span>Tự động gửi thông báo vào nhóm Zalo khi PS submit báo cáo thành công</span>
+              </label>
+              <span id="zaloWebhookStateText" style="font-size: 0.78rem; color: var(--text-secondary);">Webhook: chưa kiểm tra</span>
+            </div>
+
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+              <button type="button" class="btn btn-primary" id="btnZaloSetupWebhook" style="padding: 8px 14px; font-size: 0.82rem; background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);">
+                <i class="fa-solid fa-bolt"></i> Bật Webhook tự động
+              </button>
+              <button type="button" class="btn btn-secondary" id="btnZaloDiscoverGroups" style="padding: 8px 14px; font-size: 0.82rem;">
+                <i class="fa-solid fa-magnifying-glass"></i> Quét nhóm vừa nhắn (getUpdates)
+              </button>
+              <button type="button" class="btn btn-secondary" id="btnZaloCopyInvite" style="padding: 8px 14px; font-size: 0.82rem;">
+                <i class="fa-regular fa-copy"></i> Copy link mời Bot vào nhóm
+              </button>
+            </div>
+
+            <div id="zaloDiscoveredList" style="display: none; margin-top: 12px; background: #ffffff; border: 1px dashed #3b82f6; border-radius: 8px; padding: 10px 12px;"></div>
+
+            <div style="margin-top: 12px; font-size: 0.8rem; color: var(--text-secondary); line-height: 1.55;">
+              <strong>Hướng dẫn nhanh (3 bước):</strong>
+              1. Mở link mời Bot: <a href="https://bot.zaloplatforms.com/groups/invite/bot.LRFWEkQn" target="_blank" rel="noopener" style="color: #2563eb; font-weight: 600;">bot.zaloplatforms.com/groups/invite/bot.LRFWEkQn</a> để thêm <b>Bot PS submitted</b> vào nhóm Zalo.<br>
+              2. Bấm nút <b>Bật Webhook tự động</b> ở trên.<br>
+              3. Vào nhóm Zalo gõ <code>@Bot PS submitted kết nối</code> — nhóm sẽ tự động lưu vào danh sách bên dưới và bot sẽ nhắn xác nhận ngay trong nhóm!
+            </div>
+          </div>
+
+          <div style="background: #ffffff; border: 1px solid var(--border-glass); border-radius: 10px; padding: 16px;">
+            <h4 style="margin: 0 0 12px 0; font-size: 0.95rem; color: var(--text-primary);"><i class="fa-solid fa-users" style="color: #7c3aed; margin-right: 6px;"></i> Danh Sách Nhóm Zalo Nhận Thông Báo</h4>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px;">
+              <input type="text" id="zaloGroupLabelInput" class="input-control" placeholder="Tên nhóm (VD: Team PS Miền Nam)..." style="flex: 1; min-width: 180px; padding: 8px 12px; font-size: 0.85rem;">
+              <input type="text" id="zaloGroupIdInput" class="input-control" placeholder="Nhập thủ công Chat ID (nếu có)..." style="flex: 1; min-width: 180px; padding: 8px 12px; font-size: 0.85rem;">
+              <button type="button" class="btn btn-primary" id="btnAddZaloGroup" style="padding: 8px 16px; font-size: 0.85rem;">
+                <i class="fa-solid fa-plus"></i> Thêm nhóm
+              </button>
+            </div>
+
+            <div id="zaloGroupsList" style="border: 1px solid var(--border-glass); border-radius: 8px; overflow: hidden;">
+              <div style="padding: 18px; text-align: center; color: var(--text-secondary); font-size: 0.85rem;">Chưa có nhóm Zalo nào được kết nối.</div>
+            </div>
+          </div>
+        </div>
       </div>
 
     </div> <!-- Close form-card -->
@@ -1113,6 +1181,6 @@
   </div>
 
   <!-- Core JavaScript Interactivity -->
-  <script src="app.js?v=20260928_2"></script>
+  <script src="app.js?v=20261215_1"></script>
 </body>
 </html>
