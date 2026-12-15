@@ -1,8 +1,10 @@
 const crypto = require('crypto');
 
 const FIREBASE_PROJECT_ID = 'ontrade-contrated';
-const ZALO_SETTINGS_DOC_URL = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/zalo_settings/config`;
+const FIRESTORE_BASE_URL = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+const ZALO_SETTINGS_DOC_URL = `${FIRESTORE_BASE_URL}/zalo_settings/config`;
 const ZALO_API_BASE = 'https://bot-api.zaloplatforms.com';
+const PS_SUBMIT_URL = 'https://ontradeprogram.vercel.app/PS';
 
 function getBotToken() {
   return (process.env.ZALO_BOT_TOKEN || '').trim();
@@ -194,6 +196,206 @@ function extractChatInfoFromUpdate(update) {
   };
 }
 
+function getVnNow() {
+  return new Date(Date.now() + 7 * 60 * 60 * 1000);
+}
+
+function formatYmd(dateObj) {
+  const y = dateObj.getUTCFullYear();
+  const m = String(dateObj.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function shiftYmd(ymd, deltaDays) {
+  const parts = String(ymd || '').split('-').map(Number);
+  if (parts.length !== 3) return ymd;
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + deltaDays));
+  return formatYmd(dt);
+}
+
+function formatDmy(ymd) {
+  const parts = String(ymd || '').split('-');
+  return parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : ymd;
+}
+
+function normalizeName(str) {
+  return String(str || '').normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function stripAccents(str) {
+  return normalizeName(str)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd');
+}
+
+function namesMatch(a, b) {
+  if (!a || !b) return false;
+  const na = normalizeName(a);
+  const nb = normalizeName(b);
+  if (na === nb) return true;
+  return stripAccents(na) === stripAccents(nb);
+}
+
+function parseCheckinCheckoutMessage(rawText) {
+  const cleaned = String(rawText || '')
+    .replace(/@bot\s+ps\s+submitted/gi, '')
+    .replace(/@bot\.[\w.-]+/gi, '')
+    .trim();
+
+  const lower = cleaned.toLowerCase();
+  const hasCheckout = /\bcheck\s*-?\s*out\b/i.test(lower);
+  const hasCheckin = /\bcheck\s*-?\s*in\b/i.test(lower);
+
+  let targetYmd = formatYmd(getVnNow());
+  const dateMatch = cleaned.match(/ngày\s*:\s*(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/i);
+  if (dateMatch) {
+    const dd = dateMatch[1].padStart(2, '0');
+    const mm = dateMatch[2].padStart(2, '0');
+    const yyyy = dateMatch[3];
+    targetYmd = `${yyyy}-${mm}-${dd}`;
+  }
+
+  let psName = '';
+  const psMatch = cleaned.match(/(?:tên\s*nhân\s*viên|nhân\s*viên|tên\s*ps|họ\s*tên|ps)\s*:\s*([^\r\n]+)/i);
+  if (psMatch) {
+    psName = psMatch[1].trim();
+  }
+
+  let outletName = '';
+  const outletMatch = cleaned.match(/(?:tên\s*outlet|outlet|quán|điểm\s*bán)\s*:\s*([^\r\n]+)/i);
+  if (outletMatch) {
+    outletName = outletMatch[1].trim();
+  }
+
+  const isCheckout = hasCheckout || (!hasCheckin && Boolean(psName && outletName));
+  const isCheckin = hasCheckin && !hasCheckout;
+
+  return {
+    cleaned,
+    isCheckout,
+    isCheckin,
+    targetYmd,
+    psName,
+    outletName
+  };
+}
+
+function decodeReportDoc(doc) {
+  const f = (doc && doc.fields) || {};
+  return {
+    id: f.id ? f.id.stringValue || '' : '',
+    activityType: f.activityType ? f.activityType.stringValue || '' : '',
+    outletName: f.outletName ? f.outletName.stringValue || '' : '',
+    psName: f.psName ? f.psName.stringValue || '' : '',
+    reportDate: f.reportDate ? f.reportDate.stringValue || '' : '',
+    timestamp: f.timestamp ? f.timestamp.stringValue || '' : ''
+  };
+}
+
+async function queryRecentPsReports(sinceYmd) {
+  const res = await fetch(`${FIRESTORE_BASE_URL}:runQuery`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'reports' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'reportDate' },
+            op: 'GREATER_THAN_OR_EQUAL',
+            value: { stringValue: sinceYmd }
+          }
+        }
+      }
+    })
+  });
+  if (!res.ok) {
+    throw new Error(`Firestore runQuery reports failed (${res.status})`);
+  }
+  const rows = await res.json();
+  return (Array.isArray(rows) ? rows : [])
+    .filter((row) => row && row.document)
+    .map((row) => decodeReportDoc(row.document))
+    .filter((r) => !r.activityType || r.activityType === 'PS');
+}
+
+async function queryCurrentMonthTargets(monthStr) {
+  const res = await fetch(`${FIRESTORE_BASE_URL}:runQuery`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'pg_targets' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'month' },
+            op: 'EQUAL',
+            value: { stringValue: monthStr }
+          }
+        }
+      }
+    })
+  });
+  if (!res.ok) {
+    throw new Error(`Firestore runQuery pg_targets failed (${res.status})`);
+  }
+  const rows = await res.json();
+  return (Array.isArray(rows) ? rows : [])
+    .filter((row) => row && row.document && row.document.fields)
+    .map((row) => {
+      const f = row.document.fields;
+      return {
+        pg: f.pg ? f.pg.stringValue || '' : '',
+        outlet: f.outlet ? f.outlet.stringValue || '' : '',
+        month: f.month ? f.month.stringValue || '' : ''
+      };
+    })
+    .filter((t) => Boolean(t.pg));
+}
+
+function reportMatchesShiftDate(report, targetYmd, vnNow) {
+  if (report.reportDate === targetYmd) return true;
+  if (!report.timestamp) return false;
+
+  const repTime = new Date(report.timestamp).getTime();
+  if (Number.isNaN(repTime)) return false;
+
+  const repVn = new Date(repTime + 7 * 60 * 60 * 1000);
+  const repVnHour = repVn.getUTCHours();
+  const nowVnHour = vnNow.getUTCHours();
+  const prevYmd = shiftYmd(targetYmd, -1);
+  const nextYmd = shiftYmd(targetYmd, 1);
+
+  // Overnight shift crossing midnight: report submitted evening before (14:00-23:59) for early-morning checkout (00:00-05:59)
+  if (nowVnHour < 6 && report.reportDate === prevYmd && repVnHour >= 14) {
+    return true;
+  }
+  // Overnight shift crossing midnight: report submitted after midnight (00:00-05:59) while checkout text wrote yesterday's date
+  if (report.reportDate === nextYmd && repVnHour < 6) {
+    return true;
+  }
+  return false;
+}
+
+function findMatchingPsReports(reports, parsed, senderName) {
+  const vnNow = getVnNow();
+  const dateFiltered = reports.filter((r) => reportMatchesShiftDate(r, parsed.targetYmd, vnNow));
+
+  if (parsed.psName) {
+    const exactMatches = dateFiltered.filter((r) => namesMatch(r.psName, parsed.psName));
+    if (exactMatches.length > 0) return exactMatches;
+  }
+
+  if (!parsed.psName && senderName) {
+    const senderMatches = dateFiltered.filter((r) => namesMatch(r.psName, senderName));
+    if (senderMatches.length > 0) return senderMatches;
+  }
+
+  return [];
+}
+
 async function handleWebhookEvent(req, res, token, body) {
   const expectedSecret = getWebhookSecret(token);
   const incomingSecret = req.headers['x-bot-api-secret-token'];
@@ -227,23 +429,138 @@ async function handleWebhookEvent(req, res, token, body) {
     }
 
     const lowerText = (chatInfo.text || '').toLowerCase();
-    const shouldReply = newlyAdded ||
+    const parsed = parseCheckinCheckoutMessage(chatInfo.text);
+    const isConnectionCmd = newlyAdded ||
       lowerText.includes('ketnoi') ||
       lowerText.includes('kết nối') ||
       lowerText.includes('/id') ||
-      lowerText.includes('test') ||
       lowerText.includes('ping');
+    const isAuditCmd = !parsed.isCheckout && !parsed.isCheckin && (
+      lowerText.includes('kiemtra') ||
+      lowerText.includes('kiểm tra') ||
+      lowerText.includes('chưa nộp') ||
+      lowerText.includes('chua nop') ||
+      /\bcheck\b/i.test(lowerText)
+    );
 
-    if (shouldReply) {
+    if (isConnectionCmd) {
       const replyText = [
         newlyAdded ? '✅ Đã tự động kết nối nhóm Zalo với hệ thống Diageo PS!' : '🤖 Bot PS submitted đang hoạt động trong nhóm này.',
         `🆔 Chat ID: ${chatInfo.chatId}`,
-        '📢 Mọi báo cáo PS submit thành công sẽ được thông báo tự động vào nhóm.'
+        '📢 Bot tự động báo khi PS submit web & kiểm tra nhắc nhở khi PS tag @Bot PS submitted lúc Check out.'
       ].join('\n');
       await callZaloApi(token, 'sendMessage', {
         chat_id: chatInfo.chatId,
         text: replyText
       });
+      return res.status(200).json({ ok: true, chatId: chatInfo.chatId, newlyAdded, mode: 'connect' });
+    }
+
+    if (parsed.isCheckin) {
+      const displayPs = parsed.psName || chatInfo.senderName || 'bạn';
+      const replyText = [
+        `👋 Đã ghi nhận Check-in của ${displayPs}${parsed.outletName ? ` tại ${parsed.outletName}` : ''}!`,
+        `👉 Cuối ca nhớ nộp báo cáo số bán tại: ${PS_SUBMIT_URL}`
+      ].join('\n');
+      await callZaloApi(token, 'sendMessage', {
+        chat_id: chatInfo.chatId,
+        text: replyText
+      });
+      return res.status(200).json({ ok: true, chatId: chatInfo.chatId, mode: 'checkin' });
+    }
+
+    if (parsed.isCheckout) {
+      const sinceYmd = shiftYmd(parsed.targetYmd, -1);
+      const recentReports = await queryRecentPsReports(sinceYmd);
+      const matches = findMatchingPsReports(recentReports, parsed, chatInfo.senderName);
+      const displayPs = parsed.psName || chatInfo.senderName || 'PS';
+      const displayOutlet = parsed.outletName || (matches[0] && matches[0].outletName) || '-';
+      const displayDate = formatDmy(parsed.targetYmd);
+
+      let replyText = '';
+      if (!parsed.psName && matches.length === 0) {
+        replyText = [
+          '❓ Chưa nhận diện được "Tên Nhân Viên" trong tin Check out.',
+          `Nếu ${chatInfo.senderName || 'bạn'} chưa gửi báo cáo số bán hôm nay (${displayDate}), vui lòng nộp ngay tại:`,
+          PS_SUBMIT_URL
+        ].join('\n');
+      } else if (matches.length > 0) {
+        replyText = [
+          '✅ ĐÃ GHI NHẬN BÁO CÁO HỆ THỐNG',
+          `👤 PS: ${displayPs}`,
+          `🏠 Outlet: ${matches[0].outletName || displayOutlet}`,
+          `📅 Ngày: ${displayDate} (Đã nộp ${matches.length}/1 lần${matches.length > 1 ? ' - Lưu ý tránh gửi trùng!' : ''})`,
+          'Cảm ơn bạn đã hoàn thành báo cáo đầy đủ! 🎉'
+        ].join('\n');
+      } else {
+        replyText = [
+          '⏰ NHẮC NHỞ NỘP BÁO CÁO PS',
+          `👤 PS: ${displayPs}`,
+          `🏠 Outlet: ${displayOutlet}`,
+          `📅 Ngày: ${displayDate}`,
+          '',
+          '⚠️ Hệ thống CHƯA ghi nhận báo cáo số bán cho ca làm việc này!',
+          `👉 Vui lòng vào link nộp báo cáo ngay: ${PS_SUBMIT_URL}`
+        ].join('\n');
+      }
+
+      await callZaloApi(token, 'sendMessage', {
+        chat_id: chatInfo.chatId,
+        text: replyText
+      });
+      return res.status(200).json({ ok: true, chatId: chatInfo.chatId, mode: 'checkout', submitted: matches.length > 0 });
+    }
+
+    if (isAuditCmd) {
+      const vnNow = getVnNow();
+      const todayYmd = formatYmd(vnNow);
+      const currentMonth = todayYmd.slice(0, 7);
+      const sinceYmd = shiftYmd(todayYmd, -1);
+      const [targets, recentReports] = await Promise.all([
+        queryCurrentMonthTargets(currentMonth),
+        queryRecentPsReports(sinceYmd)
+      ]);
+
+      const uniquePgs = new Map();
+      targets.forEach((t) => {
+        const key = stripAccents(t.pg);
+        if (key && !uniquePgs.has(key)) {
+          uniquePgs.set(key, { pg: t.pg, outlet: t.outlet });
+        }
+      });
+
+      const submittedToday = recentReports.filter((r) => reportMatchesShiftDate(r, todayYmd, vnNow));
+      const missingList = [];
+      const doneList = [];
+
+      uniquePgs.forEach((info) => {
+        const hasRep = submittedToday.some((r) => namesMatch(r.psName, info.pg));
+        if (hasRep) doneList.push(info);
+        else missingList.push(info);
+      });
+
+      const lines = [
+        `📋 KIỂM TRA NỘP BÁO CÁO NGÀY ${formatDmy(todayYmd)}`,
+        `✅ Đã nộp: ${doneList.length} PS | ⏰ Chưa nộp: ${missingList.length} PS`
+      ];
+
+      if (missingList.length > 0) {
+        lines.push('', '⚠️ Danh sách chưa thấy báo cáo trên web:');
+        missingList.slice(0, 25).forEach((m) => {
+          lines.push(`• ${m.pg}${m.outlet ? ` (${m.outlet})` : ''}`);
+        });
+        lines.push('', `👉 Link nộp báo cáo: ${PS_SUBMIT_URL}`);
+      } else if (uniquePgs.size === 0) {
+        lines.push('', `ℹ️ Chưa có danh sách Target tháng ${currentMonth} để đối chiếu.`);
+      } else {
+        lines.push('', '🎉 Tất cả PS có Target tháng này đều đã nộp báo cáo!');
+      }
+
+      await callZaloApi(token, 'sendMessage', {
+        chat_id: chatInfo.chatId,
+        text: lines.join('\n').slice(0, 1980)
+      });
+      return res.status(200).json({ ok: true, chatId: chatInfo.chatId, mode: 'audit', missing: missingList.length });
     }
 
     return res.status(200).json({ ok: true, chatId: chatInfo.chatId, newlyAdded });
