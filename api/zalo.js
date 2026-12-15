@@ -457,58 +457,44 @@ async function handleWebhookEvent(req, res, token, body) {
     }
 
     if (parsed.isCheckin) {
-      const displayPs = parsed.psName || chatInfo.senderName || 'bạn';
-      const replyText = [
-        `👋 Đã ghi nhận Check-in của ${displayPs}${parsed.outletName ? ` tại ${parsed.outletName}` : ''}!`,
-        `👉 Cuối ca nhớ nộp báo cáo số bán tại: ${PS_SUBMIT_URL}`
-      ].join('\n');
-      await callZaloApi(token, 'sendMessage', {
-        chat_id: chatInfo.chatId,
-        text: replyText
-      });
-      return res.status(200).json({ ok: true, chatId: chatInfo.chatId, mode: 'checkin' });
+      // Silent on Check-in to keep the group clean
+      return res.status(200).json({ ok: true, chatId: chatInfo.chatId, mode: 'checkin', silent: true });
     }
 
     if (parsed.isCheckout) {
       const sinceYmd = shiftYmd(parsed.targetYmd, -1);
       const recentReports = await queryRecentPsReports(sinceYmd);
       const matches = findMatchingPsReports(recentReports, parsed, chatInfo.senderName);
+      if (matches.length > 0) {
+        // Already submitted on web -> stay silent so Bot doesn't post twice
+        return res.status(200).json({ ok: true, chatId: chatInfo.chatId, mode: 'checkout', submitted: true, silent: true });
+      }
+
       const displayPs = parsed.psName || chatInfo.senderName || 'PS';
-      const displayOutlet = parsed.outletName || (matches[0] && matches[0].outletName) || '-';
+      const displayOutlet = parsed.outletName || '-';
       const displayDate = formatDmy(parsed.targetYmd);
 
-      let replyText = '';
-      if (!parsed.psName && matches.length === 0) {
-        replyText = [
-          '❓ Chưa nhận diện được "Tên Nhân Viên" trong tin Check out.',
-          `Nếu ${chatInfo.senderName || 'bạn'} chưa gửi báo cáo số bán hôm nay (${displayDate}), vui lòng nộp ngay tại:`,
-          PS_SUBMIT_URL
-        ].join('\n');
-      } else if (matches.length > 0) {
-        replyText = [
-          '✅ ĐÃ GHI NHẬN BÁO CÁO HỆ THỐNG',
-          `👤 PS: ${displayPs}`,
-          `🏠 Outlet: ${matches[0].outletName || displayOutlet}`,
-          `📅 Ngày: ${displayDate} (Đã nộp ${matches.length}/1 lần${matches.length > 1 ? ' - Lưu ý tránh gửi trùng!' : ''})`,
-          'Cảm ơn bạn đã hoàn thành báo cáo đầy đủ! 🎉'
-        ].join('\n');
-      } else {
-        replyText = [
-          '⏰ NHẮC NHỞ NỘP BÁO CÁO PS',
-          `👤 PS: ${displayPs}`,
-          `🏠 Outlet: ${displayOutlet}`,
-          `📅 Ngày: ${displayDate}`,
-          '',
-          '⚠️ Hệ thống CHƯA ghi nhận báo cáo số bán cho ca làm việc này!',
-          `👉 Vui lòng vào link nộp báo cáo ngay: ${PS_SUBMIT_URL}`
-        ].join('\n');
-      }
+      const replyText = !parsed.psName
+        ? [
+            '❓ Chưa nhận diện được "Tên Nhân Viên" trong tin Check out.',
+            `Nếu ${chatInfo.senderName || 'bạn'} chưa gửi báo cáo số bán hôm nay (${displayDate}), vui lòng nộp ngay tại:`,
+            PS_SUBMIT_URL
+          ].join('\n')
+        : [
+            '⏰ NHẮC NHỞ NỘP BÁO CÁO PS',
+            `👤 PS: ${displayPs}`,
+            `🏠 Outlet: ${displayOutlet}`,
+            `📅 Ngày: ${displayDate}`,
+            '',
+            '⚠️ Hệ thống CHƯA ghi nhận báo cáo số bán cho ca làm việc này!',
+            `👉 Vui lòng vào link nộp báo cáo ngay: ${PS_SUBMIT_URL}`
+          ].join('\n');
 
       await callZaloApi(token, 'sendMessage', {
         chat_id: chatInfo.chatId,
         text: replyText
       });
-      return res.status(200).json({ ok: true, chatId: chatInfo.chatId, mode: 'checkout', submitted: matches.length > 0 });
+      return res.status(200).json({ ok: true, chatId: chatInfo.chatId, mode: 'checkout', submitted: false });
     }
 
     if (isAuditCmd) {
