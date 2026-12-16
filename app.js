@@ -4098,6 +4098,7 @@ document.addEventListener('DOMContentLoaded', () => {
           const timeDisplay = `${String(today.getHours()).padStart(2, '0')}:${String(today.getMinutes()).padStart(2, '0')}`;
           fetch('/api/zalo?action=notify', {
             method: 'POST',
+            keepalive: true,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               report: newPsReport,
@@ -5376,6 +5377,50 @@ document.addEventListener('DOMContentLoaded', () => {
   // Run initial state update
   updateStepUI();
 
+  // Auto-refresh stale Safari/mobile background tabs when a newer deploy is available
+  const APP_BUILD_VERSION = '20261216_1';
+  let versionCheckRunning = false;
+  async function checkAppVersion(forceFromBfcache = false) {
+    if (versionCheckRunning) return;
+    versionCheckRunning = true;
+    try {
+      const res = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.version && data.version !== APP_BUILD_VERSION) {
+        const hasDraftPs = Boolean(
+          psFormContainer &&
+          psFormContainer.style.display !== 'none' &&
+          ((psOutletInput && psOutletInput.value.trim()) ||
+           (psPromoInput && psPromoInput.value.trim()) ||
+           (psRatioInput && psRatioInput.value.trim()))
+        );
+        const hasDraftEvent = Boolean(
+          salesFormContainer &&
+          salesFormContainer.style.display !== 'none' &&
+          programNameInput &&
+          programNameInput.value.trim()
+        );
+        if (!hasDraftPs && !hasDraftEvent) {
+          window.location.reload();
+        } else if (forceFromBfcache) {
+          showToast('Có bản cập nhật mới', 'Vui lòng tải lại trang sau khi hoàn tất báo cáo.', 'info', 5000);
+        }
+      }
+    } catch (e) {
+      // Ignore network errors when offline
+    } finally {
+      versionCheckRunning = false;
+    }
+  }
+
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) checkAppVersion(true);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') checkAppVersion(false);
+  });
+
   // Initialize data stores (after all DOM elements and helper functions are declared)
   initPrograms();
   initProducts();
@@ -5383,4 +5428,5 @@ document.addEventListener('DOMContentLoaded', () => {
   initTargets();
   initZaloSettings();
   handleRouting();
+  checkAppVersion(false);
 });
